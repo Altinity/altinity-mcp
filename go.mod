@@ -3,7 +3,7 @@ module github.com/altinity/altinity-mcp
 go 1.26.0
 
 require (
-	github.com/AfterShip/clickhouse-sql-parser v0.5.6
+	github.com/AfterShip/clickhouse-sql-parser v0.5.7
 	github.com/ClickHouse/ch-go v0.75.0
 	github.com/ClickHouse/clickhouse-go/v2 v2.51.0
 	github.com/franchb/embedded-clickhouse v0.4.2
