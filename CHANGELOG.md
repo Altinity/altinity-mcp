@@ -1,3 +1,19 @@
+# v1.7.2
+
+This release updates dependencies to fix reported vulnerabilities in go-jose, brotli, klauspost/compress, and golang.org/x/net. Release binaries are built with Go 1.26.12, which includes the matching standard-library fixes.
+
+SECURITY
+- update `github.com/go-jose/go-jose/v4` to 4.1.6 (CVE-2026-116587) ([PR #194](https://github.com/Altinity/altinity-mcp/pull/194))
+- update `github.com/andybalholm/brotli` to 1.2.7 (CVE-2026-111497, BDSA-2026-41694) and `github.com/klauspost/compress` to 1.20.3 (CVE-2026-116591) through the ClickHouse Go driver update ([PR #192](https://github.com/Altinity/altinity-mcp/pull/192))
+- update `golang.org/x/net` to 0.64.0 (CVE-2026-97044, IDNA processing) ([PR #212](https://github.com/Altinity/altinity-mcp/pull/212))
+
+IMPROVEMENTS
+- add `THIRD_PARTY_NOTICES.md`
+- docs: document ClickHouse-native applications inside ChatGPT and Claude, application catalogs, typed MCP results, native MCP elicitation, and Skills-based workflows ([PR #201](https://github.com/Altinity/altinity-mcp/pull/201), [PR #206](https://github.com/Altinity/altinity-mcp/pull/206))
+
+DEPENDENCY UPDATES
+- update ClickHouse Go driver to 2.51.0, ch-go to 0.75.0, x/crypto to 0.60.0, x/sync to 0.25.0, Prometheus client to 1.25.0, OpenTelemetry to 1.47.0, and related dependencies
+
 # v1.7.1
 
 This release fixes JWE issuance, request credential isolation, and OpenAPI safety issues.
