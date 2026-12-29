@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	chdriver "github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/chcol"
 	"github.com/altinity/altinity-mcp/internal/testutil/embeddedch"
 	"github.com/altinity/altinity-mcp/pkg/config"
 	"github.com/stretchr/testify/require"
@@ -502,6 +505,91 @@ func TestUtilityFunctions(t *testing.T) {
 		require.Equal(t, now.Format(time.RFC3339), convertToSerializable(now))
 		require.Equal(t, "hello", convertToSerializable([]byte("hello")))
 		require.Equal(t, 123, convertToSerializable(123))
+	})
+}
+
+func TestConvertToSerializableNonFiniteFloats(t *testing.T) {
+	t.Parallel()
+
+	fFinite := 1.5
+	fNaN := math.NaN()
+	fPosInf := math.Inf(1)
+	fNegInf := math.Inf(-1)
+
+	variantNaN := chcol.NewVariant(math.NaN())
+	variantFinite := chcol.NewVariant(1.5)
+	var nilVariant *chcol.Variant
+
+	jsonWithNonFinite := chcol.NewJSON()
+	jsonWithNonFinite.SetValueAtPath("a", 1.5)
+	jsonWithNonFinite.SetValueAtPath("b", math.NaN())
+	jsonWithNonFinite.SetValueAtPath("nested.inf", math.Inf(-1))
+
+	jsonFinite := chcol.NewJSON()
+	jsonFinite.SetValueAtPath("a", 1.5)
+	var nilJSON *chcol.JSON
+
+	tests := []struct {
+		name     string
+		input    interface{}
+		wantJSON string
+	}{
+		{name: "float64_nan", input: math.NaN(), wantJSON: `null`},
+		{name: "float64_pos_inf", input: math.Inf(1), wantJSON: `null`},
+		{name: "float64_neg_inf", input: math.Inf(-1), wantJSON: `null`},
+		{name: "float32_nan", input: float32(math.NaN()), wantJSON: `null`},
+		{name: "float32_pos_inf", input: float32(math.Inf(1)), wantJSON: `null`},
+		{name: "float32_neg_inf", input: float32(math.Inf(-1)), wantJSON: `null`},
+		{name: "ptr_float64_nan", input: &fNaN, wantJSON: `null`},
+		{name: "ptr_float64_pos_inf", input: &fPosInf, wantJSON: `null`},
+		{name: "ptr_float64_neg_inf", input: &fNegInf, wantJSON: `null`},
+		{name: "ptr_float64_finite", input: &fFinite, wantJSON: `1.5`},
+		{name: "slice_float64", input: []float64{1.5, math.NaN(), math.Inf(1), math.Inf(-1)}, wantJSON: `[1.5,null,null,null]`},
+		{name: "slice_ptr_float64", input: []*float64{&fFinite, &fNaN, nil}, wantJSON: `[1.5,null,null]`},
+		{name: "nested_slice_float32", input: [][]float32{{1.5, float32(math.NaN())}, {float32(math.Inf(-1))}}, wantJSON: `[[1.5,null],[null]]`},
+		{name: "array_float64", input: [2]float64{math.NaN(), 2.5}, wantJSON: `[null,2.5]`},
+		{name: "map_float64", input: map[string]float64{"a": 1.5, "b": math.NaN(), "c": math.Inf(1)}, wantJSON: `{"a":1.5,"b":null,"c":null}`},
+		{name: "slice_map_any", input: []map[string]interface{}{{"a": 1, "b": math.NaN()}}, wantJSON: `[{"a":1,"b":null}]`},
+		{name: "finite_float64", input: 1.5, wantJSON: `1.5`},
+		{name: "finite_float32", input: float32(2.5), wantJSON: `2.5`},
+		{name: "finite_slice_float64", input: []float64{1.5, 2.5}, wantJSON: `[1.5,2.5]`},
+		{name: "bytes", input: []byte("hello"), wantJSON: `"hello"`},
+		{name: "nil", input: nil, wantJSON: `null`},
+		{name: "chcol_variant_nan", input: variantNaN, wantJSON: `null`},
+		{name: "chcol_variant_ptr_nan", input: &variantNaN, wantJSON: `null`},
+		{name: "chcol_variant_ptr_nil", input: nilVariant, wantJSON: `null`},
+		{name: "chcol_variant_finite", input: variantFinite, wantJSON: `1.5`},
+		{name: "chcol_dynamic_slice", input: []chcol.Dynamic{chcol.NewDynamic(1.5), chcol.NewDynamic(math.Inf(1))}, wantJSON: `[1.5,null]`},
+		{name: "chcol_variant_map", input: map[string]chcol.Variant{"a": variantFinite, "b": variantNaN}, wantJSON: `{"a":1.5,"b":null}`},
+		{name: "chcol_json_ptr_non_finite", input: jsonWithNonFinite, wantJSON: `{"a":1.5,"b":null,"nested":{"inf":null}}`},
+		{name: "chcol_json_val_non_finite", input: *jsonWithNonFinite, wantJSON: `{"a":1.5,"b":null,"nested":{"inf":null}}`},
+		{name: "chcol_json_ptr_nil", input: nilJSON, wantJSON: `null`},
+		{name: "chcol_json_slice", input: []*chcol.JSON{jsonFinite, jsonWithNonFinite}, wantJSON: `[{"a":1.5},{"a":1.5,"b":null,"nested":{"inf":null}}]`},
+		{name: "chcol_json_val_slice", input: []chcol.JSON{*jsonFinite, *jsonWithNonFinite}, wantJSON: `[{"a":1.5},{"a":1.5,"b":null,"nested":{"inf":null}}]`},
+		{name: "chcol_json_val_slice_non_finite_first", input: []chcol.JSON{*jsonWithNonFinite, *jsonFinite}, wantJSON: `[{"a":1.5,"b":null,"nested":{"inf":null}},{"a":1.5}]`},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := convertToSerializable(tc.input)
+			raw, err := json.Marshal(got)
+			require.NoError(t, err)
+			require.JSONEq(t, tc.wantJSON, string(raw))
+		})
+	}
+
+	t.Run("finite_containers_keep_original_type", func(t *testing.T) {
+		t.Parallel()
+		s := []float64{1.5, 2.5}
+		gotSlice := convertToSerializable(s)
+		_, ok := gotSlice.([]float64)
+		require.True(t, ok, "finite []float64 should be returned unchanged")
+
+		m := map[string]float64{"a": 1.5}
+		gotMap := convertToSerializable(m)
+		_, ok = gotMap.(map[string]float64)
+		require.True(t, ok, "finite map[string]float64 should be returned unchanged")
 	})
 }
 

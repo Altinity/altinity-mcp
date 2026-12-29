@@ -25,6 +25,8 @@ Two static tools are built into the server:
 
 `write_query` accepts the same `query` and `settings` parameters and executes the statement as-is.
 
+Non-finite floating-point values (`NaN`, `+Inf`, `-Inf`) in query results—including inside arrays, maps, and nullable columns—are serialized as JSON `null`, matching ClickHouse's default JSON output.
+
 **Handler mapping:** `name: execute_query` registers the `HandleReadOnlyQuery` function in `pkg/server/server.go`, which enforces the SELECT-only guard and then delegates to `HandleExecuteQuery`. `name: write_query` registers `HandleExecuteQuery` directly. These two names are the only valid values for static tool entries.
 
 ### Server-enforced result caps
