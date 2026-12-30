@@ -1,3 +1,8 @@
+# Unreleased
+
+BUG FIXES
+- serialize `NaN`, `+Inf`, and `-Inf` float values in query results (including inside arrays, maps, and nullable columns) as JSON `null` instead of failing JSON encoding
+
 # v1.7.2
 
 This release updates dependencies to fix reported vulnerabilities in go-jose, brotli, klauspost/compress, and golang.org/x/net. Release binaries are built with Go 1.26.12, which includes the matching standard-library fixes.

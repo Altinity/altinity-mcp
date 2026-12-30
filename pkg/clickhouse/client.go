@@ -4,16 +4,21 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding"
+	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/chcol"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/altinity/altinity-mcp/pkg/config"
 	"github.com/altinity/altinity-mcp/pkg/metrics"
@@ -762,14 +767,166 @@ func approxRowBytes(row []interface{}) int {
 	return total
 }
 
+var anyType = reflect.TypeOf((*interface{})(nil)).Elem()
+
 // convertToSerializable converts ClickHouse-specific types to JSON-serializable types
 func convertToSerializable(v interface{}) interface{} {
 	switch val := v.(type) {
+	case nil:
+		return nil
 	case time.Time:
 		return val.Format(time.RFC3339)
 	case []byte:
 		return string(val)
+	case float64:
+		if math.IsNaN(val) || math.IsInf(val, 0) {
+			return nil
+		}
+		return val
+	case float32:
+		if f := float64(val); math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil
+		}
+		return val
 	default:
+		if sanitized, changed := sanitizeNonFiniteFloats(reflect.ValueOf(v)); changed {
+			return sanitized
+		}
 		return val
 	}
+}
+
+// sanitizeNonFiniteFloats replaces NaN and ±Inf floats (including inside
+// pointers, slices, arrays, and maps) with nil so encoding/json emits null,
+// matching ClickHouse's default JSON output. Values without non-finite floats
+// are left untouched.
+func sanitizeNonFiniteFloats(rv reflect.Value) (interface{}, bool) {
+	if !rv.IsValid() {
+		return nil, false
+	}
+	if rv.CanInterface() {
+		iface := rv.Interface()
+		switch v := iface.(type) {
+		case chcol.Variant:
+			return sanitizeNonFiniteFloats(reflect.ValueOf(v.Any()))
+		case *chcol.Variant:
+			if v == nil {
+				return nil, false
+			}
+			return sanitizeNonFiniteFloats(reflect.ValueOf(v.Any()))
+		case chcol.JSON:
+			return sanitizeNonFiniteFloats(reflect.ValueOf(v.NestedMap()))
+		case *chcol.JSON:
+			if v == nil {
+				return nil, false
+			}
+			return sanitizeNonFiniteFloats(reflect.ValueOf(v.NestedMap()))
+		}
+		if _, ok := iface.(json.Marshaler); ok {
+			return nil, false
+		}
+		if _, ok := iface.(encoding.TextMarshaler); ok {
+			return nil, false
+		}
+	}
+
+	switch rv.Kind() {
+	case reflect.Float32, reflect.Float64:
+		f := rv.Float()
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, true
+		}
+		return nil, false
+	case reflect.Interface:
+		if rv.IsNil() {
+			return nil, false
+		}
+		return sanitizeNonFiniteFloats(rv.Elem())
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return nil, false
+		}
+		return sanitizeNonFiniteFloats(rv.Elem())
+	case reflect.Slice:
+		if rv.IsNil() || rv.Type().Elem().Kind() == reflect.Uint8 {
+			return nil, false
+		}
+		return sanitizeSequence(rv)
+	case reflect.Array:
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			return nil, false
+		}
+		return sanitizeSequence(rv)
+	case reflect.Map:
+		if rv.IsNil() {
+			return nil, false
+		}
+		var out reflect.Value
+		iter := rv.MapRange()
+		for iter.Next() {
+			val, changed := sanitizeNonFiniteFloats(iter.Value())
+			if !changed {
+				if out.IsValid() {
+					out.SetMapIndex(iter.Key(), iter.Value())
+				}
+				continue
+			}
+			if !out.IsValid() {
+				out = reflect.MakeMapWithSize(reflect.MapOf(rv.Type().Key(), anyType), rv.Len())
+				copyIter := rv.MapRange()
+				for copyIter.Next() {
+					out.SetMapIndex(copyIter.Key(), copyIter.Value())
+				}
+			}
+			if val == nil {
+				out.SetMapIndex(iter.Key(), reflect.Zero(anyType))
+			} else {
+				out.SetMapIndex(iter.Key(), reflect.ValueOf(val))
+			}
+		}
+		if out.IsValid() {
+			return out.Interface(), true
+		}
+		return nil, false
+	default:
+		return nil, false
+	}
+}
+
+func unchangedElement(elem reflect.Value) interface{} {
+	if elem.CanAddr() {
+		addr := elem.Addr().Interface()
+		if _, ok := addr.(json.Marshaler); ok {
+			return addr
+		}
+		if _, ok := addr.(encoding.TextMarshaler); ok {
+			return addr
+		}
+	}
+	return elem.Interface()
+}
+
+func sanitizeSequence(rv reflect.Value) (interface{}, bool) {
+	var out []interface{}
+	n := rv.Len()
+	for i := 0; i < n; i++ {
+		elem, changed := sanitizeNonFiniteFloats(rv.Index(i))
+		if !changed {
+			if out != nil {
+				out[i] = unchangedElement(rv.Index(i))
+			}
+			continue
+		}
+		if out == nil {
+			out = make([]interface{}, n)
+			for j := 0; j < i; j++ {
+				out[j] = unchangedElement(rv.Index(j))
+			}
+		}
+		out[i] = elem
+	}
+	if out != nil {
+		return out, true
+	}
+	return nil, false
 }
